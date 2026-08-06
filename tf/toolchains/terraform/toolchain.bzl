@@ -1,20 +1,7 @@
 load("@rules_tf//tf/toolchains:utils.bzl", "get_sha256sum")
 
-def _download_impl(ctx):
-    ctx.report_progress("Downloading terraform")
-
-    ctx.template(
-        "BUILD",
-        Label("@rules_tf//tf/toolchains/terraform:BUILD.toolchain.tpl"),
-        executable = False,
-        substitutions = {
-            "{version}": ctx.attr.version,
-            "{os}": ctx.attr.os,
-            "{arch}": ctx.attr.arch,
-        },
-    )
-
-    file = "terraform_{version}_{os}_{arch}.zip".format(version = ctx.attr.version, os = ctx.attr.os, arch = ctx.attr.arch)
+def _download_terraform(ctx, os, arch, output):
+    file = "terraform_{version}_{os}_{arch}.zip".format(version = ctx.attr.version, os = os, arch = arch)
 
     url_template = "https://releases.hashicorp.com/terraform/{version}/{file}"
     url = url_template.format(version = ctx.attr.version, file = file)
@@ -36,11 +23,27 @@ def _download_impl(ctx):
         url = url,
         sha256 = sha256sum,
         type = "zip",
-        output = "terraform"
+        output = output,
     )
 
     if not res.success:
         fail("!failed to dl: ", url)
+
+def _download_impl(ctx):
+    ctx.report_progress("Downloading terraform")
+
+    ctx.template(
+        "BUILD",
+        Label("@rules_tf//tf/toolchains/terraform:BUILD.toolchain.tpl"),
+        executable = False,
+        substitutions = {
+            "{version}": ctx.attr.version,
+            "{os}": ctx.attr.os,
+            "{arch}": ctx.attr.arch,
+        },
+    )
+
+    _download_terraform(ctx, ctx.attr.os, ctx.attr.arch, "terraform")
 
     providers = {}
     for k in ctx.attr.mirror:
@@ -72,10 +75,24 @@ def _download_impl(ctx):
 
     ctx.file("versions.tf.json", content = json.encode(versions_tf))
 
+    # The mirror must hold plugins for the platform terraform will *run* on, but only a binary the
+    # fetching machine can exec is able to build it. Those differ whenever the exec platform isn't the
+    # host (a linux RBE toolchain fetched from a darwin workstation), so mirror with the host build and
+    # name the wanted platform explicitly.
+    host_platform = "{}_{}".format(ctx.attr.host_os, ctx.attr.host_arch)
+    platform = "{}_{}".format(ctx.attr.os, ctx.attr.arch)
+    runner = "terraform/terraform"
+    if platform != host_platform:
+        _download_terraform(ctx, ctx.attr.host_os, ctx.attr.host_arch, "host_terraform")
+        runner = "host_terraform/terraform"
+
     ctx.execute([
         "bash",
         "-c",
-        "mkdir -p mirror; terraform/terraform providers mirror ./mirror > /dev/null",
+        "mkdir -p mirror; {runner} providers mirror -platform={platform} ./mirror > /dev/null".format(
+            runner = runner,
+            platform = platform,
+        ),
         ])
 
     return
@@ -86,6 +103,8 @@ terraform_download = repository_rule(
         "version": attr.string(mandatory = True),
         "os": attr.string(mandatory = True),
         "arch": attr.string(mandatory = True),
+        "host_os": attr.string(mandatory = True),
+        "host_arch": attr.string(mandatory = True),
         "mirror": attr.string_dict(mandatory = True),
     }
 )
@@ -99,15 +118,10 @@ tf_toolchain(
 
 toolchain(
   name = "{toolchain_repo}_toolchain",
-  exec_compatible_with = platforms["{os}_{arch}"]["exec_compatible_with"],
-  target_compatible_with = platforms["{os}_{arch}"]["target_compatible_with"],
+  exec_compatible_with = platforms["{platform}"]["exec_compatible_with"],
+  target_compatible_with = platforms["{platform}"]["target_compatible_with"],
   toolchain = ":{toolchain_repo}_toolchain_impl",
   toolchain_type = "@rules_tf//:tf_toolchain_type",
   visibility = ["//visibility:public"],
-)
-
-alias(
-    name = "terraform",
-    actual = "@{toolchain_repo}//:runtime",
 )
 """

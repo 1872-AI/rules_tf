@@ -108,15 +108,10 @@ tfdoc_toolchain(
 
 toolchain(
   name = "{toolchain_repo}_toolchain",
-  exec_compatible_with = platforms["{os}_{arch}"]["exec_compatible_with"],
-  target_compatible_with = platforms["{os}_{arch}"]["target_compatible_with"],
+  exec_compatible_with = platforms["{platform}"]["exec_compatible_with"],
+  target_compatible_with = platforms["{platform}"]["target_compatible_with"],
   toolchain = ":{toolchain_repo}_toolchain_impl",
   toolchain_type = "@rules_tf//:tfdoc_toolchain_type",
   visibility = ["//visibility:public"],
-)
-
-alias(
-    name = "tfdoc",
-    actual = "@{toolchain_repo}//:runtime",
 )
 """
